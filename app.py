@@ -1,5 +1,6 @@
 from pathlib import Path
 import joblib
+import zipfile
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -12,6 +13,10 @@ import streamlit as st
 # ============================================================
 
 BASE = Path(__file__).resolve().parent
+# Automatically unzip the models folder if it hasn't been extracted yet
+if not (BASE / "models").exists() and (BASE / "models.zip").exists():
+    with zipfile.ZipFile(BASE / "models.zip", 'r') as zip_ref:
+        zip_ref.extractall(BASE)
 MODEL_PATH = BASE / "models" / "sentinel_temporal_model.joblib"
 SHAP_PATH = BASE / "reports" / "shap" / "shap_global_feature_importance.csv"
 THRESHOLD = 0.129352

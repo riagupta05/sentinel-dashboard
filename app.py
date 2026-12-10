@@ -14,9 +14,19 @@ import streamlit as st
 
 BASE = Path(__file__).resolve().parent
 # Automatically unzip the models folder if it hasn't been extracted yet
-if not (BASE / "models").exists() and (BASE / "models.zip").exists():
+import os
+import shutil
+
+# Force unzip the models file if it exists
+if (BASE / "models.zip").exists():
     with zipfile.ZipFile(BASE / "models.zip", 'r') as zip_ref:
         zip_ref.extractall(BASE)
+
+# Just in case the zip extracted the file to the root instead of the models folder
+root_model = BASE / "sentinel_temporal_model.joblib"
+if root_model.exists():
+    os.makedirs(BASE / "models", exist_ok=True)
+    shutil.move(str(root_model), str(BASE / "models" / "sentinel_temporal_model.joblib"))
 MODEL_PATH = BASE / "models" / "sentinel_temporal_model.joblib"
 SHAP_PATH = BASE / "reports" / "shap" / "shap_global_feature_importance.csv"
 THRESHOLD = 0.129352

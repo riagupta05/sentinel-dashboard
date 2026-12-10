@@ -14,9 +14,6 @@ import io
 # ============================================================
 
 BASE = Path(__file__).resolve().parent
-MODEL_PATH = BASE / "models" / "sentinel_temporal_model.joblib"
-ZIP_PATH = BASE / "models.zip"
-SHAP_PATH = BASE / "reports" / "shap" / "shap_global_feature_importance.csv"
 THRESHOLD = 0.129352
 
 RAW_FIELDS = [
@@ -437,29 +434,39 @@ def hero(kicker, title, subtitle):
     )
 
 def load_model():
-    if MODEL_PATH.exists():
+    # 1. Look specifically for the zips you uploaded
+    target_zips = [
+        BASE / "sentinel_optimised_model.zip",
+        BASE / "feature_engineering.zip",
+        BASE / "models.zip"
+    ]
+    
+    # 2. Add any other zips just in case
+    target_zips.extend(list(BASE.glob("*.zip")))
+
+    for z_path in set(target_zips):
+        if z_path.exists():
+            try:
+                with zipfile.ZipFile(z_path, 'r') as z:
+                    inner_joblibs = [f for f in z.namelist() if f.endswith('.joblib') or 'joblib' in f.lower()]
+                    if inner_joblibs:
+                        with z.open(inner_joblibs[0]) as f:
+                            m = joblib.load(io.BytesIO(f.read()))
+                        return m, list(m.feature_names_in_)
+            except Exception:
+                continue
+
+    # 3. If no zip works, look for raw .joblib files
+    joblib_files = list(BASE.rglob("*.joblib"))
+    if joblib_files:
         try:
-            m = joblib.load(MODEL_PATH)
+            m = joblib.load(joblib_files[0])
             return m, list(m.feature_names_in_)
-        except Exception as exc:
-            st.error(f"Error loading model: {exc}")
-            st.stop()
-    elif ZIP_PATH.exists():
-        try:
-            with zipfile.ZipFile(ZIP_PATH, 'r') as z:
-                joblib_files = [f for f in z.namelist() if f.endswith('.joblib')]
-                if not joblib_files:
-                    st.error("No .joblib file found inside models.zip!")
-                    st.stop()
-                with z.open(joblib_files[0]) as f:
-                    m = joblib.load(io.BytesIO(f.read()))
-                return m, list(m.feature_names_in_)
-        except Exception as exc:
-            st.error(f"Error loading model from zip: {exc}")
-            st.stop()
-    else:
-        st.error(f"Model file not found. Please upload models.zip to the root folder.")
-        st.stop()
+        except Exception:
+            pass
+
+    st.error("Could not find any `.joblib` model inside the uploaded zip files. Please make sure `sentinel_optimised_model.zip` contains the model.")
+    st.stop()
 
 def generate_demo_data():
     cols = ["Company_ID", "Analysis_Year"]
@@ -528,9 +535,12 @@ def risk_band(p):
     return "Lower"
 
 def read_shap():
-    if not SHAP_PATH.exists(): return None
+    # Look for the SHAP file anywhere in the repo
+    shap_files = list(BASE.rglob("shap_global_feature_importance.csv"))
+    if not shap_files:
+        return None
     try:
-        d = pd.read_csv(SHAP_PATH)
+        d = pd.read_csv(shap_files[0])
         if d.empty: return None
         fc = next((c for c in d.columns if c.lower() in {"feature","features","feature_name"}), d.columns[0])
         vc = next((c for c in d.columns if any(k in c.lower() for k in ["mean_abs","importance","shap_value"])), d.columns[1] if len(d.columns)>1 else None)
@@ -763,7 +773,7 @@ elif page == "✧  AI & Model":
         st.warning("The test set has 2.56% bankruptcy prevalence (72 of 2,815 records), much lower than training and validation prevalence. This contributes to low precision despite high recall. The test set was not used for threshold tuning.")
     with tab2:
         if shap_data is None:
-            st.warning(f"SHAP importance report not found or unreadable: {SHAP_PATH}")
+            st.warning("SHAP importance report not found. Please ensure `shap_global_feature_importance.csv` is uploaded.")
         else:
             left, right = st.columns([1.6, 1])
             with left:

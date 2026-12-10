@@ -434,38 +434,44 @@ def hero(kicker, title, subtitle):
     )
 
 def load_model():
-    # 1. Look specifically for the zips you uploaded
-    target_zips = [
-        BASE / "sentinel_optimised_model.zip",
-        BASE / "feature_engineering.zip",
-        BASE / "models.zip"
-    ]
-    
-    # 2. Add any other zips just in case
-    target_zips.extend(list(BASE.glob("*.zip")))
+    # Aggressive search through all zips in the root folder
+    zip_files = list(BASE.glob("*.zip"))
+    zip_contents_debug = []
 
-    for z_path in set(target_zips):
-        if z_path.exists():
-            try:
-                with zipfile.ZipFile(z_path, 'r') as z:
-                    inner_joblibs = [f for f in z.namelist() if f.endswith('.joblib') or 'joblib' in f.lower()]
-                    if inner_joblibs:
-                        with z.open(inner_joblibs[0]) as f:
-                            m = joblib.load(io.BytesIO(f.read()))
-                        return m, list(m.feature_names_in_)
-            except Exception:
-                continue
-
-    # 3. If no zip works, look for raw .joblib files
-    joblib_files = list(BASE.rglob("*.joblib"))
-    if joblib_files:
+    for z_path in zip_files:
         try:
-            m = joblib.load(joblib_files[0])
-            return m, list(m.feature_names_in_)
+            with zipfile.ZipFile(z_path, 'r') as z:
+                file_list = z.namelist()
+                zip_contents_debug.append(f"{z_path.name} contains: {file_list}")
+                
+                for file_name in file_list:
+                    # If it ends with a model extension, try loading it
+                    if file_name.endswith(('.joblib', '.pkl', '.sav', '.model')):
+                        try:
+                            with z.open(file_name) as f:
+                                m = joblib.load(io.BytesIO(f.read()))
+                                if hasattr(m, "predict_proba"):
+                                    return m, list(m.feature_names_in_)
+                        except Exception:
+                            pass
+        except Exception as e:
+            zip_contents_debug.append(f"Error reading {z_path.name}: {e}")
+
+    # Fallback: search for any .joblib file directly in the repo
+    joblib_files = list(BASE.rglob("*.joblib"))
+    for j_path in joblib_files:
+        try:
+            m = joblib.load(j_path)
+            if hasattr(m, "predict_proba"):
+                return m, list(m.feature_names_in_)
         except Exception:
             pass
 
-    st.error("Could not find any `.joblib` model inside the uploaded zip files. Please make sure `sentinel_optimised_model.zip` contains the model.")
+    # If it fails, show exactly what is in the zip so we can debug
+    st.error("Could not find a valid machine learning model inside the uploaded zip files.")
+    st.write("### Debug Info: Here is what Streamlit sees inside your files:")
+    for info in zip_contents_debug:
+        st.write(info)
     st.stop()
 
 def generate_demo_data():
@@ -535,7 +541,6 @@ def risk_band(p):
     return "Lower"
 
 def read_shap():
-    # Look for the SHAP file anywhere in the repo
     shap_files = list(BASE.rglob("shap_global_feature_importance.csv"))
     if not shap_files:
         return None

@@ -434,45 +434,51 @@ def hero(kicker, title, subtitle):
     )
 
 def load_model():
-    # Aggressive search through all zips in the root folder
-    zip_files = list(BASE.glob("*.zip"))
-    zip_contents_debug = []
+    zip_path = BASE / "sentinel_optimised_model.zip"
+    if not zip_path.exists():
+        zips = list(BASE.glob("*.zip"))
+        if zips:
+            zip_path = zips[0]
+        else:
+            st.error("No zip files found in the repository.")
+            st.stop()
 
-    for z_path in zip_files:
-        try:
-            with zipfile.ZipFile(z_path, 'r') as z:
-                file_list = z.namelist()
-                zip_contents_debug.append(f"{z_path.name} contains: {file_list}")
-                
-                for file_name in file_list:
-                    # If it ends with a model extension, try loading it
-                    if file_name.endswith(('.joblib', '.pkl', '.sav', '.model')):
-                        try:
-                            with z.open(file_name) as f:
-                                m = joblib.load(io.BytesIO(f.read()))
-                                if hasattr(m, "predict_proba"):
-                                    return m, list(m.feature_names_in_)
-                        except Exception:
-                            pass
-        except Exception as e:
-            zip_contents_debug.append(f"Error reading {z_path.name}: {e}")
-
-    # Fallback: search for any .joblib file directly in the repo
-    joblib_files = list(BASE.rglob("*.joblib"))
-    for j_path in joblib_files:
-        try:
-            m = joblib.load(j_path)
-            if hasattr(m, "predict_proba"):
+    try:
+        with zipfile.ZipFile(zip_path, 'r') as z:
+            # Prioritize the exact model from your original code
+            target_files = [
+                "sentinel_temporal_model.joblib",
+                "sentinel_optimised_model.joblib",
+                "sentinel_best_model.joblib",
+                "sentinel_stage6e_candidate.joblib"
+            ]
+            
+            file_list = z.namelist()
+            chosen_file = None
+            
+            for tf in target_files:
+                if tf in file_list:
+                    chosen_file = tf
+                    break
+                    
+            if not chosen_file:
+                # Fallback to any .joblib
+                joblibs = [f for f in file_list if f.endswith('.joblib')]
+                if joblibs:
+                    chosen_file = joblibs[0]
+            
+            if chosen_file:
+                with z.open(chosen_file) as f:
+                    m = joblib.load(io.BytesIO(f.read()))
                 return m, list(m.feature_names_in_)
-        except Exception:
-            pass
+            else:
+                st.error("No .joblib files found inside the zip.")
+                st.stop()
 
-    # If it fails, show exactly what is in the zip so we can debug
-    st.error("Could not find a valid machine learning model inside the uploaded zip files.")
-    st.write("### Debug Info: Here is what Streamlit sees inside your files:")
-    for info in zip_contents_debug:
-        st.write(info)
-    st.stop()
+    except Exception as e:
+        st.error(f"Failed to load the model. Error: {e}")
+        st.info("💡 **How to fix this:** Your model was likely trained with a library that is not installed. Please ensure your `requirements.txt` on GitHub includes `xgboost`, `lightgbm`, and `catboost`, then reboot the app.")
+        st.stop()
 
 def generate_demo_data():
     cols = ["Company_ID", "Analysis_Year"]

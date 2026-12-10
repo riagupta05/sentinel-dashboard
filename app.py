@@ -1,11 +1,12 @@
 from pathlib import Path
 import joblib
-import zipfile
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import zipfile
+import io
 
 # ============================================================
 # SENTINEL | FINANCIAL RISK INTELLIGENCE
@@ -13,21 +14,8 @@ import streamlit as st
 # ============================================================
 
 BASE = Path(__file__).resolve().parent
-# Automatically unzip the models folder if it hasn't been extracted yet
-import os
-import shutil
-
-# Force unzip the models file if it exists
-if (BASE / "models.zip").exists():
-    with zipfile.ZipFile(BASE / "models.zip", 'r') as zip_ref:
-        zip_ref.extractall(BASE)
-
-# Just in case the zip extracted the file to the root instead of the models folder
-root_model = BASE / "sentinel_temporal_model.joblib"
-if root_model.exists():
-    os.makedirs(BASE / "models", exist_ok=True)
-    shutil.move(str(root_model), str(BASE / "models" / "sentinel_temporal_model.joblib"))
 MODEL_PATH = BASE / "models" / "sentinel_temporal_model.joblib"
+ZIP_PATH = BASE / "models.zip"
 SHAP_PATH = BASE / "reports" / "shap" / "shap_global_feature_importance.csv"
 THRESHOLD = 0.129352
 
@@ -449,18 +437,31 @@ def hero(kicker, title, subtitle):
     )
 
 def load_model():
-    if not MODEL_PATH.exists():
-        st.error(f"Model file not found: {MODEL_PATH}")
-        st.stop()
-    try:
-        m = joblib.load(MODEL_PATH)
-        return m, list(m.feature_names_in_)
-    except Exception as exc:
-        st.error(f"Could not load Sentinel model: {exc}")
+    if MODEL_PATH.exists():
+        try:
+            m = joblib.load(MODEL_PATH)
+            return m, list(m.feature_names_in_)
+        except Exception as exc:
+            st.error(f"Error loading model: {exc}")
+            st.stop()
+    elif ZIP_PATH.exists():
+        try:
+            with zipfile.ZipFile(ZIP_PATH, 'r') as z:
+                joblib_files = [f for f in z.namelist() if f.endswith('.joblib')]
+                if not joblib_files:
+                    st.error("No .joblib file found inside models.zip!")
+                    st.stop()
+                with z.open(joblib_files[0]) as f:
+                    m = joblib.load(io.BytesIO(f.read()))
+                return m, list(m.feature_names_in_)
+        except Exception as exc:
+            st.error(f"Error loading model from zip: {exc}")
+            st.stop()
+    else:
+        st.error(f"Model file not found. Please upload models.zip to the root folder.")
         st.stop()
 
 def generate_demo_data():
-    """Generates synthetic data for demo purposes (never seen by model)."""
     cols = ["Company_ID", "Analysis_Year"]
     for period in PERIODS:
         cols.extend([f"{period}_{field}" for field in RAW_FIELDS])
@@ -469,16 +470,18 @@ def generate_demo_data():
     demo_df["Company_ID"] = [f"DEMO-{i+1}" for i in range(5)]
     demo_df["Analysis_Year"] = [2024] * 5
     
-    # Generate plausible random financial data
     for col in cols[2:]:
         demo_df[col] = np.random.uniform(10000, 5000000, 5)
     
-    # Force some ratio logic to make predictions varied
     demo_df["1_total_assets"] = demo_df["1_total_assets"] * 1.5
     demo_df["2_total_revenue"] = demo_df["2_total_revenue"] * 2.0
     demo_df["3_total_long_term_debt"] = demo_df["3_total_long_term_debt"] * 0.1
     
     return demo_df
+
+def safe_divide(a, b):
+    b = b.replace(0, np.nan)
+    return (a / b).replace([np.inf, -np.inf], np.nan)
 
 def build_features(raw):
     df = raw.copy()
@@ -508,10 +511,6 @@ def build_features(raw):
         for name, values in ratios.items():
             df[p + name] = values
     return df
-
-def safe_divide(a, b):
-    b = b.replace(0, np.nan)
-    return (a / b).replace([np.inf, -np.inf], np.nan)
 
 def prepare_input(upload, features):
     df = upload.copy()
@@ -606,7 +605,6 @@ if page == "◈  Command Center":
     hero("SENTINEL / PORTFOLIO INTELLIGENCE", "Financial Risk Command Center.", "One workspace for portfolio exposure, company risk signals and model intelligence. Upload a financial dataset to activate live portfolio monitoring.")
 
     if results is None:
-        # DEMO DATA SECTION
         with st.container(border=True):
             st.markdown("### 📥 Download Demo Data to Test Sentinel")
             st.markdown(

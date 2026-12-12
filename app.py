@@ -1,17 +1,12 @@
 from pathlib import Path
+import io
+import zipfile
 import joblib
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-import zipfile
-import io
-
-# ============================================================
-# SENTINEL | FINANCIAL RISK INTELLIGENCE
-# Design: Cruip Mosaic-Inspired Fintech Terminal
-# ============================================================
 
 BASE = Path(__file__).resolve().parent
 THRESHOLD = 0.129352
@@ -433,69 +428,79 @@ def hero(kicker, title, subtitle):
         unsafe_allow_html=True
     )
 
+def _locate_model():
+    """Return (path, is_zip) for the first model file found, else (None, False)."""
+    direct = [
+        BASE / "models" / "sentinel_temporal_model.joblib",
+        BASE / "models" / "model.joblib",
+        BASE / "sentinel_temporal_model.joblib",
+        BASE / "model.joblib",
+    ]
+    for p in direct:
+        if p.exists():
+            return p, False
+    for zp in sorted(BASE.rglob("*.zip")):
+        try:
+            with zipfile.ZipFile(zp) as z:
+                if any(n.endswith(".joblib") for n in z.namelist()):
+                    return zp, True
+        except Exception:
+            continue
+    for jp in sorted(BASE.rglob("*.joblib")):
+        return jp, False
+    return None, False
+
 def load_model():
-    zip_path = BASE / "sentinel_optimised_model.zip"
-    if not zip_path.exists():
-        zips = list(BASE.glob("*.zip"))
-        if zips:
-            zip_path = zips[0]
-        else:
-            st.error("No zip files found in the repository.")
-            st.stop()
+    path, is_zip = _locate_model()
+    if path is None:
+        st.error(
+            "### Model file not found\n\n"
+            "Place `sentinel_temporal_model.joblib` inside a `models/` folder "
+            "at the root of your GitHub repository, then reboot the app."
+        )
+        st.stop()
 
     try:
-        with zipfile.ZipFile(zip_path, 'r') as z:
-            # Prioritize the exact model from your original code
-            target_files = [
-                "sentinel_temporal_model.joblib",
-                "sentinel_optimised_model.joblib",
-                "sentinel_best_model.joblib",
-                "sentinel_stage6e_candidate.joblib"
-            ]
-            
-            file_list = z.namelist()
-            chosen_file = None
-            
-            for tf in target_files:
-                if tf in file_list:
-                    chosen_file = tf
-                    break
-                    
-            if not chosen_file:
-                # Fallback to any .joblib
-                joblibs = [f for f in file_list if f.endswith('.joblib')]
-                if joblibs:
-                    chosen_file = joblibs[0]
-            
-            if chosen_file:
-                with z.open(chosen_file) as f:
+        if is_zip:
+            with zipfile.ZipFile(path) as z:
+                name = next(n for n in z.namelist() if n.endswith(".joblib"))
+                with z.open(name) as f:
                     m = joblib.load(io.BytesIO(f.read()))
-                return m, list(m.feature_names_in_)
-            else:
-                st.error("No .joblib files found inside the zip.")
-                st.stop()
-
+        else:
+            m = joblib.load(path)
+        return m, list(m.feature_names_in_)
     except Exception as e:
-        st.error(f"Failed to load the model. Error: {e}")
-        st.info("💡 **How to fix this:** Your model was likely trained with a library that is not installed. Please ensure your `requirements.txt` on GitHub includes `xgboost`, `lightgbm`, and `catboost`, then reboot the app.")
+        try:
+            rel = path.relative_to(BASE)
+        except ValueError:
+            rel = path
+        st.error(
+            f"### Could not load model\n\n"
+            f"**File:** `{rel}`\n\n"
+            f"**Error:** `{type(e).__name__}: {e}`\n\n"
+            "**Most common cause:** version mismatch between training and deployment. "
+            "If your model was pickled with `numpy<2.0` or an older `scikit-learn`, "
+            "Streamlit Cloud's newer versions will fail to load it."
+        )
+        st.info(
+            "**Fix:** On the machine where the model works, run "
+            "`pip freeze > requirements.txt`, then commit that file so the cloud "
+            "environment matches your local environment exactly."
+        )
         st.stop()
 
 def generate_demo_data():
     cols = ["Company_ID", "Analysis_Year"]
     for period in PERIODS:
         cols.extend([f"{period}_{field}" for field in RAW_FIELDS])
-    
     demo_df = pd.DataFrame(columns=cols)
     demo_df["Company_ID"] = [f"DEMO-{i+1}" for i in range(5)]
     demo_df["Analysis_Year"] = [2024] * 5
-    
     for col in cols[2:]:
         demo_df[col] = np.random.uniform(10000, 5000000, 5)
-    
     demo_df["1_total_assets"] = demo_df["1_total_assets"] * 1.5
     demo_df["2_total_revenue"] = demo_df["2_total_revenue"] * 2.0
     demo_df["3_total_long_term_debt"] = demo_df["3_total_long_term_debt"] * 0.1
-    
     return demo_df
 
 def safe_divide(a, b):
@@ -547,24 +552,33 @@ def risk_band(p):
     return "Lower"
 
 def read_shap():
-    shap_files = list(BASE.rglob("shap_global_feature_importance.csv"))
-    if not shap_files:
+    candidates = [
+        BASE / "reports" / "shap" / "shap_global_feature_importance.csv",
+        BASE / "reports" / "shap_global_feature_importance.csv",
+        BASE / "shap_global_feature_importance.csv",
+    ]
+    path = next((p for p in candidates if p.exists()), None)
+    if path is None:
+        found = sorted(BASE.rglob("shap*.csv"))
+        path = found[0] if found else None
+    if path is None:
         return None
     try:
-        d = pd.read_csv(shap_files[0])
+        d = pd.read_csv(path)
         if d.empty: return None
         fc = next((c for c in d.columns if c.lower() in {"feature","features","feature_name"}), d.columns[0])
-        vc = next((c for c in d.columns if any(k in c.lower() for k in ["mean_abs","importance","shap_value"])), d.columns[1] if len(d.columns)>1 else None)
+        vc = next((c for c in d.columns if any(k in c.lower() for k in ["mean_abs","importance","shap_value"])), d.columns[1] if len(d.columns) > 1 else None)
         if vc is None: return None
-        d = d[[fc,vc]].copy()
-        d.columns = ["Feature","Importance"]
-        d["Importance"] = pd.to_numeric(d["Importance"],errors="coerce")
-        return d.dropna().sort_values("Importance",ascending=False)
-    except Exception: return None
+        d = d[[fc, vc]].copy()
+        d.columns = ["Feature", "Importance"]
+        d["Importance"] = pd.to_numeric(d["Importance"], errors="coerce")
+        return d.dropna().sort_values("Importance", ascending=False)
+    except Exception:
+        return None
 
 def score_companies(model, features, raw):
     prepared, X = prepare_input(raw, features)
-    probs = model.predict_proba(X)[:,1]
+    probs = model.predict_proba(X)[:, 1]
     out = prepared.copy()
     out["Bankruptcy_Probability"] = probs
     out["Risk_Band"] = [risk_band(float(p)) for p in probs]
@@ -577,9 +591,9 @@ def show_results_overview(results):
     counts = results["Risk_Band"].value_counts()
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Companies Scanned", f"{len(results):,}")
-    k2.metric("Critical Risk", f"{counts.get('Critical',0):,}")
-    k3.metric("Elevated Risk", f"{counts.get('Elevated',0):,}")
-    k4.metric("Lower Risk", f"{counts.get('Lower',0):,}")
+    k2.metric("Critical Risk", f"{counts.get('Critical', 0):,}")
+    k3.metric("Elevated Risk", f"{counts.get('Elevated', 0):,}")
+    k4.metric("Lower Risk", f"{counts.get('Lower', 0):,}")
     st.markdown("<div style='margin-bottom: 0.8rem;'></div>", unsafe_allow_html=True)
     left, right = st.columns([1.6, 1])
     with left:
@@ -594,14 +608,14 @@ def show_results_overview(results):
         with st.container(border=True):
             st.markdown("#### Risk Composition")
             bd = results["Risk_Band"].value_counts().rename_axis("Risk band").reset_index(name="Companies")
-            fig = px.pie(bd, names="Risk band", values="Companies", hole=.7, color="Risk band", color_discrete_map={"Critical":"#FF3D00","Elevated":"#FACC15","Lower":"#00E676"})
+            fig = px.pie(bd, names="Risk band", values="Companies", hole=.7, color="Risk band", color_discrete_map={"Critical": "#FF3D00", "Elevated": "#FACC15", "Lower": "#00E676"})
             style_chart(fig, height=240)
             fig.update_traces(textfont=dict(color="#FFFFFF", size=11), insidetextfont=dict(color="#FFFFFF"))
             st.plotly_chart(fig, use_container_width=True)
     with st.container(border=True):
         st.markdown("#### Highest-Risk Companies")
-        cols = [c for c in ["Company_ID","Analysis_Year","Bankruptcy_Probability","Risk_Band"] if c in results.columns]
-        st.dataframe(results[cols].sort_values("Bankruptcy_Probability",ascending=False).head(10), use_container_width=True, hide_index=True)
+        cols = [c for c in ["Company_ID", "Analysis_Year", "Bankruptcy_Probability", "Risk_Band"] if c in results.columns]
+        st.dataframe(results[cols].sort_values("Bankruptcy_Probability", ascending=False).head(10), use_container_width=True, hide_index=True)
         st.download_button("Export Scored Portfolio", results.to_csv(index=False).encode(), "sentinel_scored_portfolio.csv", "text/csv")
 
 # -------------------------- LOAD MODEL --------------------------
@@ -648,7 +662,7 @@ if page == "◈  Command Center":
             )
             st.caption("The demo file follows the exact 54-column schema required by the model. Upload it below to generate live predictions.")
 
-        k1,k2,k3,k4 = st.columns(4)
+        k1, k2, k3, k4 = st.columns(4)
         k1.metric("Test ROC-AUC", "0.9021", "Discrimination")
         k2.metric("Test PR-AUC", "0.3301", "Imbalanced test set")
         k3.metric("Recall", "86.11%", "62 of 72 failures flagged")
@@ -660,19 +674,19 @@ if page == "◈  Command Center":
         with left:
             with st.container(border=True):
                 st.markdown("#### Model Evaluation Profile")
-                metric_df = pd.DataFrame({"Metric":["ROC-AUC","PR-AUC","Recall","Precision","Balanced Accuracy"],"Score":[.90205,.33008,.86111,.09779,.82629]})
-                fig = px.bar(metric_df, x="Score", y="Metric", orientation="h", text=metric_df["Score"].map(lambda x:f"{x:.1%}"), color="Score", color_continuous_scale=["#2979FF", "#00E5FF"])
+                metric_df = pd.DataFrame({"Metric": ["ROC-AUC", "PR-AUC", "Recall", "Precision", "Balanced Accuracy"], "Score": [.90205, .33008, .86111, .09779, .82629]})
+                fig = px.bar(metric_df, x="Score", y="Metric", orientation="h", text=metric_df["Score"].map(lambda x: f"{x:.1%}"), color="Score", color_continuous_scale=["#2979FF", "#00E5FF"])
                 style_chart(fig, height=240)
                 fig.update_layout(showlegend=False, coloraxis_showscale=False)
-                fig.update_xaxes(range=[0,1], tickformat=".0%", title="Score")
+                fig.update_xaxes(range=[0, 1], tickformat=".0%", title="Score")
                 fig.update_yaxes(title="")
                 fig.update_traces(textfont=dict(color="#FFFFFF", size=11), marker=dict(cornerradius=3))
                 st.plotly_chart(fig, use_container_width=True)
         with right:
             with st.container(border=True):
                 st.markdown("#### Test-Set Classification")
-                cm = np.array([[2171,572],[10,62]])
-                fig = px.imshow(cm, text_auto=True, aspect="auto", x=["Pred Alive","Pred Bankrupt"], y=["Act Alive","Act Bankrupt"], color_continuous_scale=[[0,"#0E1524"],[.5,"#2979FF"],[1,"#00E5FF"]])
+                cm = np.array([[2171, 572], [10, 62]])
+                fig = px.imshow(cm, text_auto=True, aspect="auto", x=["Pred Alive", "Pred Bankrupt"], y=["Act Alive", "Act Bankrupt"], color_continuous_scale=[[0, "#0E1524"], [.5, "#2979FF"], [1, "#00E5FF"]])
                 style_chart(fig, height=240)
                 fig.update_xaxes(title="")
                 fig.update_yaxes(title="")
@@ -704,7 +718,8 @@ if page == "◈  Command Center":
                     try:
                         st.session_state["sentinel_results"] = score_companies(model, FEATURES, pd.read_csv(uploaded))
                         st.rerun()
-                    except Exception as exc: st.error(f"Could not process file: {exc}")
+                    except Exception as exc:
+                        st.error(f"Could not process file: {exc}")
             with col2:
                 st.markdown("<div style='margin-top: 22px;'></div>", unsafe_allow_html=True)
                 if st.button("Clear Current Portfolio", use_container_width=True):
@@ -719,7 +734,7 @@ elif page == "⌕  Company Deep Dive":
     else:
         ids = results["Company_ID"].astype(str) if "Company_ID" in results.columns else results.index.astype(str)
         selected = st.selectbox("Select Company Record", ids.tolist())
-        idx = ids[ids==selected].index[0]
+        idx = ids[ids == selected].index[0]
         row = results.loc[idx]
         prob = float(row["Bankruptcy_Probability"])
         band = row["Risk_Band"]
@@ -730,11 +745,11 @@ elif page == "⌕  Company Deep Dive":
         st.markdown("<div style='margin-bottom: 0.8rem;'></div>", unsafe_allow_html=True)
         with st.container(border=True):
             gauge = go.Figure(go.Indicator(
-                mode="gauge+number", value=prob*100, number={"suffix":"%","font":{"color":"#FFFFFF","size":44, "family": "Plus Jakarta Sans"}},
-                title={"text":"Estimated Probability","font":{"color":"#94A3B8","size":13}},
-                gauge={"axis":{"range":[0,100],"tickcolor":"#FFFFFF","tickfont":{"color":"#FFFFFF"}}, "bar":{"color":"#00E5FF"}, "bgcolor":"rgba(0,0,0,0)","bordercolor":"rgba(255,255,255,0.08)",
-                       "steps":[{"range":[0,THRESHOLD*100],"color":"rgba(0, 230, 118, 0.12)"},{"range":[THRESHOLD*100,50],"color":"rgba(250, 204, 21, 0.12)"},{"range":[50,100],"color":"rgba(255, 61, 0, 0.12)"}],
-                       "threshold":{"line":{"color":"#FACC15","width":3},"thickness":.7,"value":THRESHOLD*100}}
+                mode="gauge+number", value=prob*100, number={"suffix": "%", "font": {"color": "#FFFFFF", "size": 44, "family": "Plus Jakarta Sans"}},
+                title={"text": "Estimated Probability", "font": {"color": "#94A3B8", "size": 13}},
+                gauge={"axis": {"range": [0, 100], "tickcolor": "#FFFFFF", "tickfont": {"color": "#FFFFFF"}}, "bar": {"color": "#00E5FF"}, "bgcolor": "rgba(0,0,0,0)", "bordercolor": "rgba(255,255,255,0.08)",
+                       "steps": [{"range": [0, THRESHOLD*100], "color": "rgba(0, 230, 118, 0.12)"}, {"range": [THRESHOLD*100, 50], "color": "rgba(250, 204, 21, 0.12)"}, {"range": [50, 100], "color": "rgba(255, 61, 0, 0.12)"}],
+                       "threshold": {"line": {"color": "#FACC15", "width": 3}, "thickness": .7, "value": THRESHOLD*100}}
             ))
             style_chart(gauge, height=260)
             st.plotly_chart(gauge, use_container_width=True)
@@ -744,11 +759,11 @@ elif page == "⌕  Company Deep Dive":
             for period, tab in zip(PERIODS, period_tabs):
                 with tab:
                     cols = [f"{period}_{f}" for f in RAW_FIELDS if f"{period}_{f}" in row.index]
-                    values = pd.DataFrame({"Financial Variable":[c.replace(f"{period}_","").replace("_"," ").title() for c in cols], "Value":[row[c] for c in cols]})
+                    values = pd.DataFrame({"Financial Variable": [c.replace(f"{period}_", "").replace("_", " ").title() for c in cols], "Value": [row[c] for c in cols]})
                     st.dataframe(values, use_container_width=True, hide_index=True)
         with st.container(border=True):
             st.markdown("#### Model Feature Values")
-            feature_values = pd.DataFrame({"Feature":FEATURES,"Value":[row.get(f,np.nan) for f in FEATURES]})
+            feature_values = pd.DataFrame({"Feature": FEATURES, "Value": [row.get(f, np.nan) for f in FEATURES]})
             st.dataframe(feature_values, use_container_width=True, hide_index=True)
 
 # -------------------------- AI & MODEL --------------------------
@@ -756,41 +771,41 @@ elif page == "✧  AI & Model":
     hero("MODEL INTELLIGENCE", "Performance, explainability and model behaviour.", "A consolidated view of predictive performance, classification trade-offs and the financial variables that most influence Sentinel's model.")
     tab1, tab2, tab3 = st.tabs(["Performance Overview", "SHAP Explainability", "Decision Logic"])
     with tab1:
-        vals = [("PR-AUC","0.3301"),("ROC-AUC","0.9021"),("Recall","86.11%"),("Precision","9.78%"),("F1 Score","0.1756"),("F2 Score","0.3362"),("Accuracy","79.33%"),("Balanced Accuracy","82.63%")]
+        vals = [("PR-AUC", "0.3301"), ("ROC-AUC", "0.9021"), ("Recall", "86.11%"), ("Precision", "9.78%"), ("F1 Score", "0.1756"), ("F2 Score", "0.3362"), ("Accuracy", "79.33%"), ("Balanced Accuracy", "82.63%")]
         cols = st.columns(4)
-        for i,(label,value) in enumerate(vals):
-            cols[i%4].metric(label, value)
+        for i, (label, value) in enumerate(vals):
+            cols[i % 4].metric(label, value)
         st.markdown("<div style='margin-bottom: 0.8rem;'></div>", unsafe_allow_html=True)
         left, right = st.columns(2)
         with left:
             with st.container(border=True):
                 st.markdown("#### Confusion Matrix")
-                cm = np.array([[2171,572],[10,62]])
-                fig = px.imshow(cm, text_auto=True, aspect="auto", x=["Predicted Alive","Predicted Bankrupt"], y=["Actual Alive","Actual Bankrupt"], color_continuous_scale=[[0,"#0E1524"],[.5,"#2979FF"],[1,"#00E5FF"]])
+                cm = np.array([[2171, 572], [10, 62]])
+                fig = px.imshow(cm, text_auto=True, aspect="auto", x=["Predicted Alive", "Predicted Bankrupt"], y=["Actual Alive", "Actual Bankrupt"], color_continuous_scale=[[0, "#0E1524"], [.5, "#2979FF"], [1, "#00E5FF"]])
                 style_chart(fig, height=250)
                 fig.update_traces(textfont=dict(color="#FFFFFF", size=14))
                 st.plotly_chart(fig, use_container_width=True)
         with right:
             with st.container(border=True):
                 st.markdown("#### Precision vs Recall")
-                pr = pd.DataFrame({"Metric":["Precision","Recall"],"Value":[.09779,.86111]})
-                fig = px.bar(pr, x="Metric", y="Value", text=pr["Value"].map(lambda x:f"{x:.1%}"), color="Metric", color_discrete_map={"Precision":"#2979FF","Recall":"#00E676"})
+                pr = pd.DataFrame({"Metric": ["Precision", "Recall"], "Value": [.09779, .86111]})
+                fig = px.bar(pr, x="Metric", y="Value", text=pr["Value"].map(lambda x: f"{x:.1%}"), color="Metric", color_discrete_map={"Precision": "#2979FF", "Recall": "#00E676"})
                 style_chart(fig, height=250)
                 fig.update_layout(showlegend=False)
-                fig.update_yaxes(range=[0,1], tickformat=".0%", title="")
+                fig.update_yaxes(range=[0, 1], tickformat=".0%", title="")
                 fig.update_xaxes(title="")
                 fig.update_traces(textfont=dict(color="#FFFFFF", size=13), marker=dict(cornerradius=3))
                 st.plotly_chart(fig, use_container_width=True)
         st.warning("The test set has 2.56% bankruptcy prevalence (72 of 2,815 records), much lower than training and validation prevalence. This contributes to low precision despite high recall. The test set was not used for threshold tuning.")
     with tab2:
         if shap_data is None:
-            st.warning("SHAP importance report not found. Please ensure `shap_global_feature_importance.csv` is uploaded.")
+            st.warning("SHAP importance report not found. Please ensure `shap_global_feature_importance.csv` is uploaded to `reports/shap/` in your repository.")
         else:
             left, right = st.columns([1.6, 1])
             with left:
                 with st.container(border=True):
                     st.markdown("#### Global Feature Influence")
-                    top = shap_data.head(15).sort_values("Importance",ascending=True)
+                    top = shap_data.head(15).sort_values("Importance", ascending=True)
                     fig = px.bar(top, x="Importance", y="Feature", orientation="h", color="Importance", color_continuous_scale=["#2979FF", "#00E5FF"])
                     style_chart(fig, height=320)
                     fig.update_layout(coloraxis_showscale=False, xaxis=dict(title=dict(text="Mean |SHAP value|", font=dict(color="#FFFFFF", size=12)), tickfont=dict(color="#FFFFFF")), yaxis=dict(title="", tickfont=dict(color="#FFFFFF")))
@@ -802,7 +817,7 @@ elif page == "✧  AI & Model":
                     st.dataframe(shap_data.head(8), use_container_width=True, hide_index=True)
             st.caption("Global SHAP importance describes average contribution magnitude. It does not establish causation or explain the direction of influence for an individual company.")
     with tab3:
-        a,b,c = st.columns(3)
+        a, b, c = st.columns(3)
         a.metric("Lower Risk", f"< {THRESHOLD:.2%}")
         b.metric("Elevated Risk", f"{THRESHOLD:.2%} – 49.99%")
         c.metric("Critical Risk", "≥ 50.00%")
@@ -818,7 +833,7 @@ elif page == "✧  AI & Model":
 # -------------------------- METHODOLOGY --------------------------
 elif page == "▤  Methodology":
     hero("TRANSPARENCY & GOVERNANCE", "A model you can inspect.", "Review the data inputs, feature construction, temporal evaluation design and intended-use limitations behind Sentinel.")
-    a,b,c,d = st.columns(4)
+    a, b, c, d = st.columns(4)
     a.metric("Raw Financial Fields", "54", "18 per period")
     b.metric("Engineered Ratios", "39", "13 per period")
     c.metric("Total Model Inputs", "93", "Final feature set")
@@ -833,7 +848,7 @@ elif page == "▤  Methodology":
     with right:
         with st.container(border=True):
             st.markdown("#### Development & Evaluation Timeline")
-            timeline = pd.DataFrame({"Stage":["Training","Validation","Final Test"],"Period":["2001–2014","2015","2016–2018"],"Records":[3142,233,2815],"Bankruptcy Prevalence":["12.83%","11.59%","2.56%"]})
+            timeline = pd.DataFrame({"Stage": ["Training", "Validation", "Final Test"], "Period": ["2001–2014", "2015", "2016–2018"], "Records": [3142, 233, 2815], "Bankruptcy Prevalence": ["12.83%", "11.59%", "2.56%"]})
             st.dataframe(timeline, use_container_width=True, hide_index=True)
             st.markdown("#### Data Separation")
             st.write("Company overlap between training, validation and test partitions was zero. The final test period was held out from model selection and threshold tuning.")

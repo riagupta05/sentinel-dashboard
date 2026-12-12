@@ -476,16 +476,72 @@ def load_model():
             rel = path
         st.error(
             f"### Could not load model\n\n"
-            f"**File:** `{rel}`\n\n"
-            f"**Error:** `{type(e).__name__}: {e}`\n\n"
-            "**Most common cause:** version mismatch between training and deployment. "
-            "If your model was pickled with `numpy<2.0` or an older `scikit-learn`, "
-            "Streamlit Cloud's newer versions will fail to load it."
+            f"**Fidef load_model():
+    path, is_zip = _locate_model()
+    if path is None:
+        st.error(
+            "### Model file not found\n\n"
+            "Place your model file (`.joblib` or `.zip`) at the root of your "
+            "GitHub repository or inside a `models/` folder, then reboot the app."
         )
-        st.info(
-            "**Fix:** On the machine where the model works, run "
-            "`pip freeze > requirements.txt`, then commit that file so the cloud "
-            "environment matches your local environment exactly."
+        st.stop()
+
+    try:
+        if is_zip:
+            with zipfile.ZipFile(path) as z:
+                joblibs = [n for n in z.namelist() if n.endswith(".joblib")]
+                if not joblibs:
+                    st.error(f"### No `.joblib` file inside `{path.name}`")
+                    st.stop()
+                with z.open(joblibs[0]) as f:
+                    loaded = joblib.load(io.BytesIO(f.read()))
+        else:
+            loaded = joblib.load(path)
+
+        # Case 1: the file contains a dictionary (your current situation)
+        if isinstance(loaded, dict):
+            model_keys = ["model", "sk_model", "classifier", "estimator",
+                          "clf", "trained_model", "gbm", "lgbm_model"]
+            feature_keys = ["feature_names", "features", "columns",
+                            "feature_columns", "feature_names_in_",
+                            "feature_list", "input_features"]
+
+            model = next((loaded[k] for k in model_keys if k in loaded), None)
+            features = next((loaded[k] for k in feature_keys if k in loaded), None)
+
+            if model is None or features is None:
+                st.error(
+                    "### Model file is a dictionary but keys were not recognized.\n\n"
+                    f"**Keys found inside the file:** `{list(loaded.keys())}`\n\n"
+                    "**Fix:** open `load_model()` in `app.py` and add the correct "
+                    "key name to `model_keys` and `feature_keys` in the lists above."
+                )
+                st.stop()
+
+            return model, list(features)
+
+        # Case 2: the file is the model itself (works with standard sklearn/xgb)
+        if not hasattr(loaded, "feature_names_in_"):
+            st.error(
+                "### Loaded object is neither a dictionary nor a model with "
+                "`feature_names_in_`.\n\n"
+                f"**Type loaded:** `{type(loaded).__name__}`\n\n"
+                "Make sure you saved the file with `joblib.dump(model, ...)` "
+                "or `joblib.dump({'model': model, 'feature_names': [...]}, ...)`."
+            )
+            st.stop()
+
+        return loaded, list(loaded.feature_names_in_)
+
+    except Exception as e:
+        try:
+            rel = path.relative_to(BASE)
+        except ValueError:
+            rel = path
+        st.error(
+            f"### Could not load model\n\n"
+            f"**File:** `{rel}`\n\n"
+            f"**Error:** `{type(e).__name__}: {e}`"
         )
         st.stop()
 

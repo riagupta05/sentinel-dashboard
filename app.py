@@ -451,32 +451,7 @@ def _locate_model():
     return None, False
 
 def load_model():
-    path, is_zip = _locate_model()
-    if path is None:
-        st.error(
-            "### Model file not found\n\n"
-            "Place `sentinel_temporal_model.joblib` inside a `models/` folder "
-            "at the root of your GitHub repository, then reboot the app."
-        )
-        st.stop()
-
-    try:
-        if is_zip:
-            with zipfile.ZipFile(path) as z:
-                name = next(n for n in z.namelist() if n.endswith(".joblib"))
-                with z.open(name) as f:
-                    m = joblib.load(io.BytesIO(f.read()))
-        else:
-            m = joblib.load(path)
-        return m, list(m.feature_names_in_)
-    except Exception as e:
-        try:
-            rel = path.relative_to(BASE)
-        except ValueError:
-            rel = path
-        st.error(
-            f"### Could not load model\n\n"
-            f"**Fidef load_model():
+    def load_model():
     path, is_zip = _locate_model()
     if path is None:
         st.error(
@@ -498,7 +473,6 @@ def load_model():
         else:
             loaded = joblib.load(path)
 
-        # Case 1: the file contains a dictionary (your current situation)
         if isinstance(loaded, dict):
             model_keys = ["model", "sk_model", "classifier", "estimator",
                           "clf", "trained_model", "gbm", "lgbm_model"]
@@ -520,7 +494,6 @@ def load_model():
 
             return model, list(features)
 
-        # Case 2: the file is the model itself (works with standard sklearn/xgb)
         if not hasattr(loaded, "feature_names_in_"):
             st.error(
                 "### Loaded object is neither a dictionary nor a model with "
@@ -544,7 +517,6 @@ def load_model():
             f"**Error:** `{type(e).__name__}: {e}`"
         )
         st.stop()
-
 def generate_demo_data():
     cols = ["Company_ID", "Analysis_Year"]
     for period in PERIODS:
